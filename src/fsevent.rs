@@ -52,6 +52,22 @@ impl FseventWatcher {
             .load(atomic::Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub fn empty_iterations(&self) -> usize {
+        self.event_loop_state
+            .empty_iterations
+            .load(atomic::Ordering::Relaxed)
+    }
+
+    // Mimics an FSEvents MUST_SCAN_SUB_DIRS notification. The kernel only sends
+    // that when its event buffer overflows, which a test cannot trigger on
+    // demand, so this drives the same recrawl path directly.
+    #[cfg(test)]
+    pub(crate) fn inject_rescan(&self) {
+        self.changes.lock().recrawl();
+        self.changes.notify();
+    }
+
     pub fn new(
         #[cfg(test)] _slow: bool,
         state: Arc<WatcherState>,
@@ -64,6 +80,8 @@ impl FseventWatcher {
             ),
             stream_generation: std::sync::Mutex::new(0),
             stream_started: std::sync::Condvar::new(),
+            #[cfg(test)]
+            empty_iterations: std::sync::atomic::AtomicUsize::new(0),
         });
 
         let watcher = Arc::new(Self {
@@ -144,18 +162,16 @@ impl FseventWatcher {
         roots.push(path);
         drop(roots);
 
-        // Read current generation before triggering restart
-        let gen = self.event_loop_state.stream_generation.lock().unwrap();
-        let target = *gen + 1;
-        drop(gen);
-
         self.event_loop_state
             .needs_restart
             .store(true, atomic::Ordering::Relaxed);
-        self.wake_run_loop();
 
-        // Wait until the event loop has actually (re)started the stream
+        // Hold the generation lock from reading the target through the wait.
+        // That way the event loop cannot bump the generation and signal in the
+        // gap between, which would drop the wakeup and block us forever.
         let gen = self.event_loop_state.stream_generation.lock().unwrap();
+        let target = *gen + 1;
+        self.wake_run_loop();
         let _gen = self
             .event_loop_state
             .stream_started

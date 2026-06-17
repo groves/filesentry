@@ -116,6 +116,16 @@ impl Watcher {
         self.state.recrawls.load(atomic::Ordering::Relaxed)
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn empty_iterations(&self) -> usize {
+        self.notify.empty_iterations()
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn inject_rescan(&self) {
+        self.notify.inject_rescan();
+    }
+
     pub fn shutdown(&self) {
         self.notify.shutdown();
     }
